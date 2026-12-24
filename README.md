@@ -1,183 +1,171 @@
-# Fruit Ripeness Detection & Quality Grading: Webcam Version
+# 🍌 Fruit Ripeness Detection and Quality Grading
 
-ML Lab OEL. This follows the original assignment, but the **TCS3200 colour sensor is replaced by the laptop webcam**. The Arduino is kept only for the servo sorting gate (optional; without it the sorting is shown on screen).
+![Python](https://img.shields.io/badge/Python-3.9%2B-3776AB?logo=python&logoColor=white)
+![OpenCV](https://img.shields.io/badge/OpenCV-4.8%2B-5C3EE8?logo=opencv&logoColor=white)
+![scikit-learn](https://img.shields.io/badge/scikit--learn-1.3%2B-F7931E?logo=scikitlearn&logoColor=white)
+![Arduino](https://img.shields.io/badge/Arduino-Uno-00878F?logo=arduino&logoColor=white)
 
+A laptop webcam grades bananas as **Unripe**, **Semi-ripe** or **Ripe**, and an Arduino-driven servo turns to the matching bin. The webcam does the job of a TCS3200 colour sensor: it is calibrated on white paper, the background is removed, and 19 colour features go to an SVM classifier.
+
+**91.0% test accuracy** overall · **94.4%** on real banana photos · **90.2% ± 1.5%** in grouped 5-fold cross-validation
+
+| Unripe → 30° bin | Semi-ripe → 90° bin |
+|:---:|:---:|
+| ![Live prediction: Unripe](docs/images/live_unripe.png) | ![Live prediction: Semi-ripe](docs/images/live_semiripe.png) |
+
+*Live runs on printed test pictures. Magenta marks the pixels detected as fruit. These screenshots come from the first version of the model; see [Printed pictures](#printed-pictures) for what changed.*
+
+## Contents
+
+[How it works](#how-it-works) · [Results](#results) · [Quick start](#quick-start) · [Hardware](#hardware) · [Dataset](#dataset) · [Project structure](#project-structure) · [Limitations](#limitations) · [Team](#team)
+
+## How it works
+
+```mermaid
+flowchart LR
+    A[Webcam frame] --> B[White calibration]
+    B --> C[220 x 220 box]
+    C --> D[Fruit mask]
+    D --> E[19 colour features]
+    E --> F[SVM]
+    F -->|15 stable frames, 70% confidence| G[Arduino over USB]
+    G --> H[Servo: 30 / 90 / 150 deg]
 ```
- Laptop webcam ──► Python (OpenCV)                    ──► ML model ──► class 0/1/2 ──► Arduino ──► Servo
-                   white-balance → fruit mask →                         (PySerial)                  bins
-                   colour features (R,G,B, HSV, Lab…)
-```
 
-## What's already done (results in this folder)
+1. **Calibrate.** Pressing `w` on white paper scales each colour channel so the paper reads 230. This removes the lamp's tint and brightens a dim image.
+2. **Find the fruit.** White paper has almost no saturation, so a saturation threshold separates the banana from the background.
+3. **Measure colour.** RGB, chromaticity, hue, saturation, CIE Lab and the share of green, yellow, red and brown pixels.
+4. **Classify and sort.** When 15 frames in a row agree, one character (`0`, `1` or `2`) is sent to the Arduino.
 
-The project includes the data, a trained model and results, so it works right after unzipping.
+![Dataset photos and the detected banana pixels](results/sample_images.png)
 
-**Training data (2,478 rows):**
-1. *BananaImageBD v2*, ripeness-stage images (Mendeley Data, DOI [10.17632/ptfscwtnyz.2](https://data.mendeley.com/datasets/ptfscwtnyz/2)). Real photos of bananas on white/light paper. Green → Unripe, Semi-ripe, Ripe; Overripe not used. 616 original photos × 3 augmented copies = **1,848 rows**. Cite this dataset in your report.
-2. **Printed test pictures** (`test_cards/`): 8 banana pictures (including the 3 demo print pages). `augment_prints.py` simulates how each one looks when **printed and seen through the laptop webcam** (duller ink, dim / bright / tinted light, blur, noise, different sizes in the box) and measures it with the same code as the live program: **630 simulated rows**. These are simulations, not real webcam readings.
+## Results
 
-Every photo/picture has one `fruit_id`, so all its readings stay on the same side of the train/test split.
+All readings of one banana photo stay on the same side of the train/test split. The test set has 620 readings from 161 photos and pictures the models never saw.
 
-**Results** (grouped test set: 161 photos/pictures the models never saw):
+| Model | Test accuracy | Macro F1 | Grouped 5-fold CV |
+|---|:---:|:---:|:---:|
+| **SVM (RBF, C = 10, γ = 0.01)** | **91.0%** | **0.911** | **90.2% ± 1.5** |
+| KNN | 90.5% | 0.905 | 89.5% ± 1.7 |
+| Logistic Regression | 90.3% | 0.904 | 89.2% ± 2.1 |
+| Random Forest | 88.9% | 0.889 | 89.1% ± 2.2 |
+| Decision Tree | 87.7% | 0.878 | 83.9% ± 3.6 |
 
-| Model | Test accuracy | Test macro-F1 | Grouped 5-fold CV accuracy |
-|---|---|---|---|
-| **SVM (RBF)** (selected, C = 10, γ = 0.01) | **91.0 %** | 0.911 | 90.2 % ± 1.5 |
-| KNN | 90.5 % | 0.905 | 89.5 % ± 1.7 |
-| Logistic Regression | 90.3 % | 0.904 | 89.2 % ± 2.1 |
-| Random Forest | 88.9 % | 0.889 | 89.1 % ± 2.2 |
-| Decision Tree | 87.7 % | 0.878 | 83.9 % ± 3.6 |
+![Model comparison](results/model_comparison.png)
 
-* The test set now mixes real photos and the harder simulated print readings. On the **real photos alone** the SVM still scores **94.4 %**, the same as before the print data was added (94.6 %).
-* **Printed demo pages** (`Banana test pictures - normal bananas (print).pdf`): on 100 new simulated webcam views each, Unripe 100 %, Semi-ripe 89 %, Ripe 98 % correct, and all three are correct in bright, normal and dim light.
-* Notebook section 8.2 tests each printed picture **without** training on it (leave-one-picture-out): 80 % on average. So the model is reliable on the pictures it was trained on; for completely new pictures, add them to `test_cards/` first (see below).
-* A random split would give 93.9 % instead of the honest grouped 90.2 %: the data-leakage effect the assignment warns about.
+**SVM by data source:** 94.4% on real photos and 79.3% on simulated prints, which are harder because of faded ink and extreme lighting.
 
-**Important after unzipping:** white calibration now also **brightens** the image (`WHITE_TARGET = 230` in `features.py`). Press **w** with white paper once, so a new `calibration.json` is saved.
+**SVM confusion matrix** (564 of 620 correct):
 
-### Teaching the model a new picture
+| True ↓ / Predicted → | Unripe | Semi-ripe | Ripe | Recall |
+|---|:---:|:---:|:---:|:---:|
+| **Unripe** | **181** | 26 | 5 | 0.85 |
+| **Semi-ripe** | 0 | **198** | 6 | 0.97 |
+| **Ripe** | 0 | 19 | **185** | 0.91 |
 
-1. Put the image in `test_cards/Unripe`, `test_cards/Semi-ripe` or `test_cards/Ripe`. Name it `<picture_name>__<anything>.jpg`; the part before `__` is its group id.
-2. `python augment_prints.py` (about 2 minutes) → updates `data/print_augmented.csv`.
-3. Open `train_models.ipynb` and click **Run All** → saves the new `models/best_model.joblib`.
-4. `python predict_image.py yourpicture.jpg` checks it without the webcam.
+Most errors are between neighbouring stages. [Confusion matrices for all five models](results/confusion_matrices.png)
 
-Real webcam readings from `collect_data.py` (same scene as the demo) are still the best data; the notebook adds them automatically.
+### Ripening is a move from green to yellow
 
-## How the webcam replaces the TCS3200
+Mean hue falls from 79° (Unripe) to 55° (Semi-ripe) and 48° (Ripe), while Lab a* rises from −16.7 to +1.4. Hue and a* together carry about 55% of the Random Forest's feature importance.
 
-| TCS3200 approach | Webcam approach (this project) |
-|---|---|
-| Sensor reads R, G, B frequency of a small spot | A fixed green box in the frame is the "sensor spot"; mean R, G, B of fruit pixels |
-| Calibrate on white and black card | Press **w** with white paper in the box → per-channel gains saved in `calibration.json` |
-| Fixed distance & covered enclosure | Fixed laptop/lamp/fruit position, plain white background, camera auto white-balance/exposure locked |
-| 3 features (R, G, B) | 19 colour features: RGB, chromaticity, hue, saturation, CIE Lab a*/b*, colour uniformity, % green/yellow/red/brown pixels |
-| Background not an issue (sensor touches fruit) | Background pixels removed with a saturation mask, so only fruit is measured |
+![Classes in Lab and chromaticity space](results/scatter_colour_space.png)
 
-## Files
+<details>
+<summary><b>More charts:</b> feature importance, feature distributions, class balance, correlation</summary>
 
-| File | Purpose |
-|---|---|
-| `features.py` | Shared feature extraction, calibration, fruit mask (used by every other file) |
-| `collect_data.py` | Webcam data collection & labelling → `data/dataset.csv` + crops in `data/images/` |
-| `train_models.ipynb` | EDA, preprocessing, grouped train/test split, 5 models, evaluation, saves best model |
-| `images_to_csv.py` | Converts an online image dataset or a ripening video into the same CSV format |
-| `predict_live.py` | Live webcam prediction + sends class to Arduino for sorting |
-| `arduino/servo_sorter/servo_sorter.ino` | Arduino sketch: receives '0'/'1'/'2' and moves the servo |
-| `augment_prints.py` | Simulates printed pictures seen through the webcam → `data/print_augmented.csv` |
-| `predict_image.py` | Predicts ripeness from photo files (no webcam needed) |
-| `test_cards/` | The banana pictures used for print simulation (Unripe / Semi-ripe / Ripe folders) |
-| `data/print_augmented.csv` | 630 simulated webcam readings of the printed pictures |
-| `docs/` | Wiring diagram, technical report PDF |
-| `video_contact_sheet.py` | Makes a labelled grid of video frames, to choose time ranges for `images_to_csv.py --video` |
-| `data/online_dataset.csv` | **Ready dataset**: 1,848 rows of colour features from BananaImageBD (real banana photos) |
-| `data/online_previews/` | Example photos with the detected banana pixels shown in magenta |
-| `models/best_model.joblib` | Trained SVM model (online photos + print simulation), ready for `predict_live.py` |
-| `results/` | All charts and tables produced by the notebook, ready for the report |
+![Feature importance](results/feature_importance.png)
+![Feature distributions per class](results/feature_boxplots.png)
+![Class balance](results/class_balance.png)
+![Feature correlation](results/correlation.png)
 
-## 1. Install
+</details>
+
+### Why the split is grouped
+
+Copies of one photo are nearly identical. A random split puts them in both train and test and reports 93.9%, which is 3.7 points too optimistic compared with the grouped 90.2%.
+
+### Printed pictures
+
+The first model graded a printed ripe banana as Semi-ripe, because prints look duller through a webcam. `augment_prints.py` simulates that effect, and the model was retrained with it. In the next live run, printed pictures were sorted to the Ripe bin as well.
+
+![Simulated webcam views of the printed pages](docs/images/print_simulation.png)
+
+## Quick start
 
 ```bash
+git clone https://github.com/Samra761/fruit-ripeness-detection.git
+cd fruit-ripeness-detection
 pip install -r requirements.txt
 ```
-(Python 3.9+. Jupyter Notebook or Google Colab for the notebook. On Colab, upload `features.py` and your `data/` folder next to the notebook. Data collection and live prediction must run on the laptop because they need the webcam.)
 
-## 2. Set up the scene (most important for good accuracy)
-
-1. Put a **plain white A4 sheet** on the table as background.
-2. Fix the laptop and a **desk lamp**; close curtains (daylight changes during the day).
-3. Mark a spot (tape) for the fruit so the **distance stays the same** (e.g. 25 cm).
-4. Use **one fruit type**, ideally one variety (e.g. bananas).
-5. Make the fruit fill a good part of the green box. The magenta tint shows which pixels are detected as fruit.
-
-## 3. Collect the dataset
+A trained model is included, so you can run it straight away:
 
 ```bash
-python collect_data.py --fruit banana --lighting "white LED desk lamp" --distance 25
+python predict_live.py                          # webcam only, sorting shown on screen
+python predict_live.py --port COM4              # with the Arduino (Windows)
+python predict_live.py --port /dev/ttyACM0      # with the Arduino (Linux)
+python predict_image.py photo.jpg               # grade a photo, no webcam needed
 ```
 
-| Key | Action |
+Fill the box with white paper and press **`w`** first, then show a banana on a white background. Other keys: `s` sends the current class, `q` quits. If the image is very dark, add `--no-lock`.
+
+Data collection, retraining and troubleshooting are covered in the **[usage guide](docs/USAGE.md)**.
+
+## Hardware
+
+| Prototype | Wiring |
+|:---:|:---:|
+| ![Prototype](docs/images/prototype.jpg) | ![Wiring diagram](docs/wiring_diagram.png) |
+
+| Part | Arduino Uno pin |
 |---|---|
-| `w` | White calibration: fill the box with white paper, press `w` (do this first, and redo if lighting changes) |
-| `0` / `1` / `2` | Set class of the current fruit: Unripe / Semi-ripe / Ripe |
-| `SPACE` | Save one reading |
-| `b` | Burst: 5 readings ~0.8 s apart; turn the fruit between shots |
-| `n` | **Next fruit** (new `fruit_id`). Press every time you put down a different fruit |
-| `p` | Previous fruit_id |
-| `u` | Undo last reading |
-| `q` | Quit (data is saved after every reading, so you can resume later) |
+| SG90 servo signal | 9 |
+| Servo power / ground | 5V / GND |
+| LEDs: Unripe, Semi-ripe, Ripe (220 Ω each) | 4, 5, 6 |
 
-**Target:** at least 30–50 readings per class, e.g. 8–10 different fruits per class × 5 readings (turn the fruit: front, back, both ends). More different fruits help more than more readings of the same fruit.
+Upload [`servo_sorter.ino`](arduino/servo_sorter/servo_sorter.ino) with the Arduino IDE, then close the IDE so Python can use the port.
 
-Tip: if you can't find enough fruits at each stage, buy green bananas and photograph the same batch over 5–7 days as they ripen, giving each banana a **new fruit_id at each stage**. Note in your report that this is how you did it.
+## Dataset
 
-## 3b. Using online data (allowed by your professor)
+| Source | Rows | Notes |
+|---|:---:|---|
+| [BananaImageBD v2](https://data.mendeley.com/datasets/ptfscwtnyz/2) | 1,848 | 616 real photos × 3 augmented copies |
+| Print simulation | 630 | Simulated webcam views of 8 pictures in `test_cards/`, not real measurements |
+| **Total** | **2,478** | 846 Unripe, 819 Semi-ripe, 813 Ripe |
 
-`images_to_csv.py` turns an online banana **image dataset** or a **ripening video** into a CSV with the same columns (`data/online_dataset.csv`). It removes the background automatically and writes preview images to `data/online_previews/`. Open a few and check that the magenta area is only the banana.
+BananaImageBD: Mendeley Data, DOI [10.17632/ptfscwtnyz.2](https://doi.org/10.17632/ptfscwtnyz.2). Its Overripe class is not used.
 
-**Image dataset.** Recommended: *BananaImageBD* on Mendeley Data (classes Green / Semi-ripe / Ripe / Overripe; Overripe is skipped automatically). Download it, unzip, and point the script at the folder containing the class folders:
-```bash
-python images_to_csv.py --input "BananaImageBD/Ripeness Stages" --source "BananaImageBD (Mendeley Data)"
+## Project structure
+
 ```
-If the folder names aren't recognised, map them yourself: `--class-map "Green=0,Semi-ripe=1,Ripe=2"`.
-
-**Video.** Download the video yourself, watch it, note the time ranges (in seconds) for each stage, and leave gaps at the transitions:
-```bash
-python images_to_csv.py --video banana_timelapse.mp4 --segments "0-40=0,55-95=1,110-150=2" --every 1 --source "YouTube: <title> by <channel>"
+├── features.py               calibration, fruit mask and the 19 features
+├── predict_live.py           live webcam grading and servo sorting
+├── predict_image.py          grade photo files
+├── collect_data.py           record labelled webcam readings
+├── images_to_csv.py          turn an image dataset or video into features
+├── augment_prints.py         simulate printed pictures seen by a webcam
+├── video_contact_sheet.py    frame grid for choosing video time ranges
+├── train_models.ipynb        exploration, training and evaluation
+├── arduino/servo_sorter/     Arduino sketch
+├── data/                     feature CSVs and mask previews
+├── models/                   trained SVM
+├── results/                  charts and result tables
+├── test_cards/               pictures used for the print simulation
+└── docs/                     report, usage guide, wiring, printable test pages
 ```
 
-In the notebook, set `USE = "webcam"`, `"online"` or `"both"` in the first data cell. With `both`, section 8.1 also tests a model trained only on online data against your webcam readings. That's a good result for the report, because it shows how much lighting and camera matter.
+## Limitations
 
-**Strong recommendation:** even with online data, collect some webcam readings (a few bananas per class). Online photos have different lighting and cameras than your desk, and the live demo will be far more reliable if the model has seen your own setup. Cite the dataset or video in your report.
+- **New printed pictures are harder.** Pictures left out of training were graded correctly 79.9% of the time on average.
+- **Live accuracy has not been measured.** The live runs show the pipeline working on printed pictures; the percentages above come from the test set.
+- **Lighting matters.** Use a steady lamp and recalibrate each session.
+- **One side only.** The camera cannot see spots on the back of the fruit.
 
-## 4. Train the models
+## Team
 
-The notebook is already run and saved with outputs. To re-run (e.g. after adding webcam data), open `train_models.ipynb` and run all cells. It:
-- checks the data (missing values, duplicates, one label per fruit, outliers),
-- plots class balance, boxplots, Lab/chromaticity scatter, correlations, sample images,
-- splits train/test with **StratifiedGroupKFold** so that **all readings of one fruit stay on the same side** (section 7 of the assignment),
-- tunes KNN, SVM, Random Forest, Logistic Regression and Decision Tree with grouped cross-validation,
-- reports accuracy, precision, recall, F1 and confusion matrices, plus grouped 5-fold CV,
-- compares random vs grouped split to show the data-leakage effect,
-- saves `models/best_model.joblib` and all figures/tables in `results/` (use them in your report).
+Group 8, BEE 61-C, NUST Military College of Signals (Machine Learning Lab)
 
-## 5. Live demo + servo sorting
+Samra Mehmood · M. Ali Razzaq · Hijab Fatima · Adan Aurangzeb · Faiza Rehman
 
-```bash
-python predict_live.py                 # no Arduino: sorting is simulated on screen
-python predict_live.py --no-lock --port COM4   # Windows (check port in Arduino IDE → Tools → Port)
-python predict_live.py --port /dev/ttyACM0   # Linux/macOS
-```
-Place a fruit in the box. When the prediction is stable for 15 frames, the class is sent **once** to the Arduino and the servo turns to that bin. Remove the fruit to arm for the next one. `s` = force send, `w` = re-calibrate, `q` = quit.
-Close the Arduino IDE completely first, because only one program can use the port ("Access is denied" means it is still in use). The program sorts only when 15 frames agree **and** the confidence is at least 70 % (`--min-conf`).
-
-### Servo wiring (Arduino Uno)
-
-| Servo (SG90) wire | Arduino |
-|---|---|
-| Brown / black (GND) | GND |
-| Red (+5 V) | 5V (use an external 5 V supply for big servos like MG996R; join the grounds) |
-| Orange / yellow (signal) | Pin 9 |
-| Optional LEDs (via 220 Ω) | Pin 4 Unripe, 5 Semi-ripe, 6 Ripe |
-
-Servo angles: Unripe 30°, Semi-ripe 90°, Ripe 150° (change `ANGLES` in the sketch and `SERVO_ANGLES` in `predict_live.py` together). Upload with Arduino IDE (the `Servo` library is built in).
-
-## Troubleshooting
-
-| Problem | Fix |
-|---|---|
-| Box stays red / "No fruit detected" | Fruit too small in box, or background not white; move closer, or lower `MIN_SATURATION` in `features.py` |
-| Background tinted as fruit | Coloured/wooden table: use white paper; raise `MIN_SATURATION` |
-| Predictions jump around | Redo white calibration; keep lamp fixed; your webcam may ignore the auto-WB lock, so keep lighting identical to collection |
-| Image very dark after start | Run with `--no-lock` (your webcam doesn't like manual exposure) |
-| Camera won't open | Try `--camera 1`; close Zoom/Teams/browser tabs using the camera |
-| Accuracy good in notebook, bad live | Collection and demo lighting differ. Collect some data in the demo location |
-
-## Deliverables checklist (from the assignment)
-
-- [ ] Working prototype: webcam + Arduino servo, with wiring diagram (table above; draw it in Fritzing/Tinkercad)
-- [ ] Arduino code (`servo_sorter.ino`) + Python code (`features.py`, `collect_data.py`, `predict_live.py`, notebook)
-- [ ] Dataset CSV(s): `data/dataset.csv` (webcam) and/or `data/online_dataset.csv` (with source cited) + data dictionary (section 2 of the notebook)
-- [ ] Preprocessing + train/test split explanation (notebook sections 4, 5, 8)
-- [ ] Demo video (screen-record `predict_live.py` + phone video of the servo)
-- [ ] Final technical report + individual contribution statement
+Full write-up: [lab report (PDF)](docs/Group8_OEL_ML.pdf)
